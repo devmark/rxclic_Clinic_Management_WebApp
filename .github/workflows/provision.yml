@@ -1,0 +1,81 @@
+name: Provision rxclic EC2
+run-name: "EC2 ${{ inputs.operation }} by @${{ github.actor }}"
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Preview changes or provision AWS resources
+        type: choice
+        options: [plan, apply]
+        default: plan
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: rxclic-ec2-production
+  cancel-in-progress: false
+
+jobs:
+  provision:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/infrastructure-and-ci'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+        working-directory: infrastructure/terraform
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+      TF_VAR_ssh_cidr: ${{ vars.SSH_CIDR }}
+      STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: 1.14.5
+          terraform_wrapper: false
+      - name: Check inputs and install public key
+        env:
+          SSH_PUBLIC_KEY: ${{ vars.SSH_PUBLIC_KEY }}
+          ROLE: ${{ vars.AWS_ROLE_ARN }}
+        run: |
+          : "${ROLE:?Set AWS_ROLE_ARN}" "${STATE_BUCKET:?Set TF_STATE_BUCKET}" "${TF_VAR_ssh_cidr:?Set SSH_CIDR}"
+          [[ "$SSH_PUBLIC_KEY" == ssh-ed25519\ * && "$SSH_PUBLIC_KEY" != *$'\n'* ]] || { echo "Set SSH_PUBLIC_KEY to one Ed25519 public key"; exit 1; }
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_PUBLIC_KEY" > ~/.ssh/rxclic-ec2.pub
+          ssh-keygen -lf ~/.ssh/rxclic-ec2.pub
+          terraform fmt -check -recursive
+      - name: Assume AWS role via GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          role-session-name: rxclic-${{ github.run_id }}
+          aws-region: us-east-1
+      - name: Validate and plan
+        run: |
+          terraform init -lockfile=readonly -backend-config="bucket=$STATE_BUCKET"
+          terraform validate
+          terraform plan -lock-timeout=5m -out=deploy.tfplan
+          terraform show -json deploy.tfplan | jq -e 'all(.resource_changes[]?; .change.actions | index("delete") == null)' >/dev/null || {
+            echo "::error::Destruction or replacement requires separate manual review."
+            exit 1
+          }
+      - name: Provision the saved plan
+        if: inputs.operation == 'apply'
+        run: |
+          terraform apply -lock-timeout=5m deploy.tfplan
+          ip=$(terraform output -raw public_ip)
+          {
+            echo "### rxclic EC2"
+            echo "- Public IP: $ip"
+            echo "- Instance: $(terraform output -raw instance_id)"
+            echo "- Security group: $(terraform output -raw security_group_id)"
+            echo "- AWS key pair: $(terraform output -raw key_name)"
+            echo "- Connect: ssh -i ~/.ssh/rxclic-ec2 ubuntu@$ip"
+          } >> "$GITHUB_STEP_SUMMARY"

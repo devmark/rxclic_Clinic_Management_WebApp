@@ -1,0 +1,104 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: rxclic GitHub OIDC role and Terraform state in us-east-1
+Parameters:
+  CreateProvider:
+    Type: String
+    AllowedValues: ["yes", "no"]
+    Default: "no"
+    Description: Choose no if token.actions.githubusercontent.com is already registered in IAM
+Conditions:
+  NewProvider: !Equals [!Ref CreateProvider, "yes"]
+Resources:
+  GitHub:
+    Type: AWS::IAM::OIDCProvider
+    Condition: NewProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+  State:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+  DeploymentRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If [NewProvider, !Ref GitHub, !Sub "arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"]
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub:
+                  - repo:devmark@255910569/rxclic_Clinic_Management_WebApp@1453016614:ref:refs/heads/main
+                  - repo:devmark@255910569/rxclic_Clinic_Management_WebApp@1453016614:ref:refs/heads/infrastructure-and-ci
+      Policies:
+        - PolicyName: RxclicProvision
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt State.Arn
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource:
+                  - !Sub "${State.Arn}/rxclic/ec2/terraform.tfstate"
+                  - !Sub "${State.Arn}/rxclic/ec2/terraform.tfstate.tflock"
+              - Effect: Allow
+                Action: s3:DeleteObject
+                Resource: !Sub "${State.Arn}/rxclic/ec2/terraform.tfstate.tflock"
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource: arn:aws:ssm:us-east-1::parameter/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
+              - Effect: Allow
+                Action:
+                  - ec2:Describe*
+                  - ec2:ImportKeyPair
+                  - ec2:CreateSecurityGroup
+                  - ec2:RunInstances
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: us-east-1
+              - Effect: Allow
+                Action: ec2:CreateTags
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    ec2:CreateAction: [RunInstances, CreateSecurityGroup, ImportKeyPair, AuthorizeSecurityGroupIngress, AuthorizeSecurityGroupEgress]
+                    aws:RequestedRegion: us-east-1
+              - Effect: Allow
+                Action:
+                  - ec2:AuthorizeSecurityGroupIngress
+                  - ec2:AuthorizeSecurityGroupEgress
+                  - ec2:RevokeSecurityGroupIngress
+                  - ec2:RevokeSecurityGroupEgress
+                  - ec2:ModifySecurityGroupRules
+                Resource: !Sub "arn:aws:ec2:us-east-1:${AWS::AccountId}:security-group/*"
+                Condition:
+                  StringEquals:
+                    ec2:ResourceTag/Project: rxclic
+              - Effect: Allow
+                Action: [ec2:AuthorizeSecurityGroupIngress, ec2:AuthorizeSecurityGroupEgress, ec2:ModifySecurityGroupRules]
+                Resource: !Sub "arn:aws:ec2:us-east-1:${AWS::AccountId}:security-group-rule/*"
+Outputs:
+  RoleArn:
+    Value: !GetAtt DeploymentRole.Arn
+  StateBucket:
+    Value: !Ref State
