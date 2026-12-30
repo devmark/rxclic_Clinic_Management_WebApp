@@ -1,34 +1,10 @@
-# STAGE 1: Prepare frontend application
-FROM nginx:alpine AS frontend-build
-
-WORKDIR /app
-
-# Copy frontend source files
-COPY index.html ./
-COPY styles/ ./styles/
-COPY src/ ./src/
-
-# STAGE 2: Production Nginx image
-FROM nginx:alpine AS production
-
-# Remove default Nginx website
-RUN rm -rf /usr/share/nginx/html/*
-
-# Copy application from build stage
-COPY --from=frontend-build /app/index.html /usr/share/nginx/html/
-COPY --from=frontend-build /app/styles/ /usr/share/nginx/html/styles/
-COPY --from=frontend-build /app/src/ /usr/share/nginx/html/src/
-
-# Copy custom Nginx configuration
-COPY nginx.conf /etc/nginx/conf.d/default.conf
-
-# Expose HTTP port
-EXPOSE 80
-
-# Container health check
-HEALTHCHECK --interval=30s --timeout=5s \
-    --start-period=5s --retries=3 \
-    CMD wget -q -O /dev/null http://127.0.0.1/healthz || exit 1
-
-# Start Nginx
-CMD ["nginx", "-g", "daemon off;"]
+FROM node:24-alpine
+WORKDIR /app/backend
+COPY backend/package*.json ./
+RUN npm ci --omit=dev
+COPY backend/src ./src
+COPY frontend /app/frontend
+USER node
+EXPOSE 5000
+HEALTHCHECK CMD node -e "fetch('http://127.0.0.1:5000/api/health').then(r=>process.exit(r.ok?0:1))"
+CMD ["node","src/server.js"]
