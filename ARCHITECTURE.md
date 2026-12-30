@@ -48,12 +48,14 @@ The app serves both the browser interface and API. The host publishes only the w
 - Passwords use scrypt with random salts. An opaque cookie identifies an eight-hour server session. PostgreSQL holds a digest of the token.
 - Each session identifies a clinic and optionally a patient. Admin routes reject patient sessions. Patient registration claims an unused number in a single conditional update.
 - The server scopes reads and writes by the session clinic. Patients see their own data and clinic articles. PDF downloads repeat the ownership check. Visibility is enforced by application queries, with shared tables across clinics.
-- Approvals use a unique database index for one approved appointment per clinic per exact slot. Pending requests may overlap. Times represent the clinic's local wall clock.
+- Approvals use a unique database index for one approved appointment per doctor per clinic per exact slot. Pending requests may overlap. Times represent the clinic's local wall clock.
 
 ## Data model
 
 ```mermaid
 erDiagram
+  CLINICS ||--o{ DOCTORS : manages
+  CLINICS ||--o{ TICKETS : scopes
   CLINICS ||--o{ PATIENTS : registers
   CLINICS ||--o{ SESSIONS : scopes
   CLINICS ||--o{ ENTRIES : owns
@@ -92,3 +94,9 @@ Entries contain appointments, clinical records, invoices, articles and notificat
 ## Future EKS deployment
 
 Keep the application container, place it behind a TLS ingress and point the PostgreSQL client at a managed database. Move secrets into managed storage, configure trusted proxy behavior, use a shared rate limiter, add versioned migrations, backups and restore tests, and validate access controls across replicas. These are future tasks. Stage 1 creates no cloud resources.
+
+[Login and database flow diagrams](docs/request-flow.md) · [Illustrated Word guide](docs/rxclic-workflow-illustrated.docx)
+
+## Revenue and administration
+
+frontend/finance.js groups scoped invoice data by payment month and currency. The server records paidAt on payment. The platform session uses a separate desk cookie. The directory and selected clinic requests require platform authorization. The backend checks the selected clinic before dispatching to permitted routes. admin_activity stores request metadata.

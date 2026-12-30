@@ -43,6 +43,22 @@ Use `docker compose logs -f app` to troubleshoot. `docker compose down` stops th
 6. **Billing** — Choose Bill on the patient card. Add services, quantities, rates, a discount and tax. Review the total and issue the invoice. Download or print under Billing. Use Mark paid after collecting payment separately. This records full payments only.
 7. **Communication** — Publish articles to the clinic portal. Patients can read the articles and mark notifications as read.
 
+## Doctors, accounts and support
+
+Doctors lists the primary provider from Settings and additional doctor profiles. Switch availability off to hide an additional provider from new bookings. New IDs use three uppercase letters from the clinic name plus six random hexadecimal characters. Existing codes remain valid.
+
+My account requires the current password to change credentials or permanently remove login access. Deleting a clinic closes the portal for all its patients. Records are retained. Use Report & track to send a bug or feature request without clinical information.
+
+Open [Platform support](http://localhost:8080/?support) using SUPPORT_EMAIL and SUPPORT_PASSWORD from the local .env. Set a unique random password before deployment. The desk is disabled without one. This is now a privileged platform account with access to all active clinics, including clinical records and financial data. Restrict these credentials to authorized administrators. Changes to the software still require a tested release.
+
+[Workflow and deployment guide](docs/rxclic-workflow.docx)
+
+## Revenue and platform administration
+
+Open Overview for a summary or Revenue for a 3, 6 or 12 month graph. Only paid invoices count toward collections. Amounts include tax after discounts and are grouped by currency. Outstanding is the sum of due invoices. These figures represent collections, not profit. The chart uses the local month of payment. Earlier invoices without payment timestamps use the invoice date. Editing a paid invoice changes historical collections. Switching back to Due removes the payment from collections.
+
+In the platform console, choose Manage clinic. The selected clinic is shown above the page heading. Edit patient details, appointments, records, prescriptions, bills, articles, clinic notices, doctors and clinic settings there. Use All clinics to switch clinics or return to support tickets. Changes affect live data. Access log lists the last 50 scoped requests including attempted changes, not a full version history. Passwords, session tokens, internal IDs and access logs are not editable from this view.
+
 ## Development
 
 Use Node.js 24 and npm. The test environment uses an embedded PostgreSQL implementation. It starts empty and discards test data on exit.
@@ -70,6 +86,8 @@ For local development with a disposable database, set `$env:EMBEDDED='1'` and `$
 
 ## Stage 1 boundaries
 
-Use synthetic data for evaluation. This is a fresh schema with no import from earlier browser storage or databases. One administrator manages each clinic. Each browser profile has one active session. The calendar assumes one simultaneous appointment per clinic. PDF fonts support Latin text, so verify names and prescription text before printing. Documents use the latest clinic branding. There is no payment gateway, electronic signature, email delivery or password recovery.
+Use synthetic data for evaluation. This is a fresh schema with no import from earlier browser storage or databases. One administrator manages each clinic. Each browser profile has one active session. Appointments are unique per doctor and time within a clinic. PDF fonts support Latin text, so verify names and prescription text before printing. Documents use the latest clinic branding. There is no payment gateway, electronic signature, email delivery or password recovery.
 
 Before using real patient information, complete security and privacy review, identity verification, invite expiry and recovery, audit logging, data retention, encrypted backups and restoration testing. Verify local prescription and invoice requirements. The current setup targets a local Docker host. EKS and managed database deployment are deferred.
+
+[Login and database flow diagrams](docs/request-flow.md) · [Illustrated Word guide](docs/rxclic-workflow-illustrated.docx)

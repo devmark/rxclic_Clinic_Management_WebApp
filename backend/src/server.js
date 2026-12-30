@@ -118,12 +118,111 @@ function create(db) {
         .json({ ok: true });
     },
   );
+
+  const supportSessions = new Map();
+  app.post(
+    "/api/support",
+    rateLimit({ windowMs: 600000, limit: 40 }),
+    async (req, res) => {
+      const { email, key, id, status, reply, logout } = req.body;
+      let token = digest(
+        req.headers.cookie?.match(/(?:^|; *)desk=([a-f0-9]+)/)?.[1] || "",
+      );
+      if (logout) {
+        supportSessions.delete(token);
+        return res.clearCookie("desk").json({});
+      }
+      if (key) {
+        check(
+          process.env.SUPPORT_PASSWORD &&
+            email === process.env.SUPPORT_EMAIL &&
+            crypto.timingSafeEqual(
+              Buffer.from(digest(key)),
+              Buffer.from(digest(process.env.SUPPORT_PASSWORD)),
+            ),
+          "Invalid administrator login",
+          403,
+        );
+        const raw = random() + random();
+        token = digest(raw);
+        supportSessions.set(token, Date.now() + 3600000);
+        res.cookie("desk", raw, {
+          httpOnly: true,
+          sameSite: "strict",
+          secure: process.env.SECURE_COOKIE === "1",
+        });
+      }
+      check(
+        supportSessions.get(token) > Date.now(),
+        "Administrator login required",
+        403,
+      );
+      if (id) {
+        check(["Open", "In progress", "Resolved"].includes(status));
+        await query(
+          "UPDATE tickets SET status=$1,reply=$2 WHERE id=$3",
+          status,
+          str(reply, 2000, true),
+          id,
+        );
+      }
+      res.json(
+        await query(
+          "SELECT t.id,slug,category,description,status,reply,created,patient IS NULL AS owner FROM tickets t JOIN clinics c ON c.id=t.clinic ORDER BY t.id DESC",
+        ),
+      );
+    },
+  );
+
   app.use("/api", async (req, res, next) => {
+    const scope = req.get("X-Manage-Clinic");
+    if (scope) {
+      const token = digest(
+        req.headers.cookie?.match(/(?:^|; *)desk=([a-f0-9]+)/)?.[1] || "",
+      );
+      check(
+        supportSessions.get(token) > Date.now(),
+        "Platform login required",
+        403,
+      );
+      if (req.path === "/directory" && req.method === "GET") {
+        return res.json(
+          await query(
+            "SELECT c.id,c.slug,c.email,c.profile->>'name' AS name,(SELECT count(*) FROM patients p WHERE p.clinic=c.id) AS patients FROM clinics c WHERE slug IS NOT NULL ORDER BY name",
+          ),
+        );
+      }
+      check(
+        (/^\d+$/.test(scope) &&
+          [
+            "/home",
+            "/doctor",
+            "/settings",
+            "/invite",
+            "/edit",
+            "/status",
+            "/publish",
+            "/read",
+            "/report",
+          ].includes(req.path)) ||
+          (/^\d+$/.test(scope) && /^\/pdf\/\d+$/.test(req.path)),
+        "Action not permitted",
+        403,
+      );
+      const account = await one(
+        "SELECT id as clinic,slug,email,profile FROM clinics WHERE id=$1 AND slug IS NOT NULL",
+        scope,
+      );
+      check(account, "Clinic unavailable", 404);
+      req.user = { ...account, patient: null, platform: true };
+      return next();
+    }
+
     const token = digest(
       req.headers.cookie?.match(/(?:^|; *)session=([a-f0-9]+)/)?.[1] || "",
     );
     const session = await one(
-      "SELECT clinic,patient,slug,profile FROM sessions JOIN clinics ON clinics.id=clinic WHERE token=$1 AND expires>now()",
+      "SELECT clinic,patient,slug,profile,email FROM sessions JOIN clinics ON clinics.id=clinic WHERE token=$1 AND expires>now()",
       token,
     );
     check(session, "Sign in again", 401);
@@ -134,6 +233,92 @@ function create(db) {
     );
     req.user = { ...session, token };
     next();
+  });
+
+  app.use("/api", async (req, res, next) => {
+    if (!req.user.patient && (req.method === "POST" || req.user.platform)) {
+      await query(
+        "INSERT INTO admin_activity(clinic,actor,action,target) VALUES($1,$2,$3,$4)",
+        req.user.clinic,
+        req.user.platform ? "Platform" : "Clinic",
+        req.method + " " + req.path,
+        String(req.body?.id || req.body?.code || "").slice(0, 60),
+      );
+    }
+    next();
+  });
+  app.post("/api/edit", admin, async (req, res) => {
+    const { clinic } = req.user,
+      b = req.body;
+    if (b.kind === "person") {
+      const p = await one(
+        "SELECT email FROM patients WHERE clinic=$1 AND code=$2",
+        clinic,
+        b.code,
+      );
+      check(p, "Patient unavailable", 404);
+      const email =
+        p.email && !p.email.startsWith("deleted-")
+          ? str(b.email, 200).toLowerCase()
+          : p.email;
+      if (email !== p.email)
+        check(/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email), "Invalid email");
+      await query(
+        "UPDATE patients SET name=$1,email=$2 WHERE code=$3 AND clinic=$4",
+        str(b.name),
+        email,
+        b.code,
+        clinic,
+      );
+    } else if (b.kind === "owner") {
+      check(req.user.platform, "Platform only", 403);
+      const email = str(b.email, 200).toLowerCase();
+      check(/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email), "Invalid email");
+      await query("UPDATE clinics SET email=$1 WHERE id=$2", email, clinic);
+    } else {
+      const row = await one(
+        "SELECT body,kind FROM entries WHERE clinic=$1 AND id=$2",
+        clinic,
+        b.id,
+      );
+      check(row && row.kind === b.kind, "Item unavailable", 404);
+      let patch;
+      if (b.kind === "appointment") {
+        check(
+          ["Approved", "Rejected", "Pending"].includes(b.status) &&
+            /^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(b.slot) &&
+            Number.isFinite(Date.parse(b.slot)),
+        );
+        const doctor = String(b.doctor);
+        const selected =
+          doctor === "0"
+            ? { name: req.user.profile.provider }
+            : await one(
+                "SELECT name FROM doctors WHERE clinic=$1 AND id=$2 AND (available OR id=$3)",
+                clinic,
+                doctor,
+                row.body.doctor || 0,
+              );
+        check(selected, "Doctor unavailable");
+        patch = {
+          doctor,
+          doctorName: selected.name,
+          slot: b.slot,
+          status: b.status,
+          reason: str(b.reason, 500),
+        };
+      } else {
+        check(b.kind === "notice");
+        patch = { message: str(b.message, 1000) };
+      }
+      await query(
+        "UPDATE entries SET body=body || $1::jsonb WHERE clinic=$2 AND id=$3",
+        JSON.stringify(patch),
+        clinic,
+        b.id,
+      );
+    }
+    res.json({});
   });
   app.post("/api/logout", async (req, res) => {
     await query("DELETE FROM sessions WHERE token=$1", req.user.token);
@@ -192,10 +377,146 @@ function create(db) {
       clinic,
       patient,
     );
-    res.json({ patient, profile, slug, people, items });
+
+    const doctors = await query(
+      "SELECT * FROM doctors WHERE clinic=$1 AND ($2::text IS NULL OR available) ORDER BY name",
+      clinic,
+      patient,
+    );
+    const tickets = await query(
+      "SELECT id,description,category,status,reply,created FROM tickets WHERE clinic=$1 AND patient IS NOT DISTINCT FROM $2 ORDER BY id DESC",
+      clinic,
+      patient,
+    );
+    res.json({
+      patient,
+      profile,
+      slug,
+      people,
+      platform: !!req.user.platform,
+      activity: req.user.platform
+        ? await query(
+            "SELECT * FROM admin_activity WHERE clinic=$1 ORDER BY id DESC LIMIT 50",
+            clinic,
+          )
+        : [],
+      items,
+      doctors,
+      tickets,
+      email: patient ? people[0].email : req.user.email,
+    });
   });
+
+  app.post("/api/doctor", admin, async (req, res) => {
+    const b = req.body,
+      args = [
+        req.user.clinic,
+        str(b.name),
+        str(b.specialty),
+        str(b.bio, 600, true),
+        !!b.available,
+      ];
+    if (b.id)
+      await query(
+        "UPDATE doctors SET name=$2,specialty=$3,bio=$4,available=$5 WHERE clinic=$1 AND id=$6",
+        ...args,
+        b.id,
+      );
+    else
+      await query(
+        "INSERT INTO doctors(clinic,name,specialty,bio,available) VALUES($1,$2,$3,$4,$5)",
+        ...args,
+      );
+    res.json({});
+  });
+  app.post("/api/report", async (req, res) => {
+    const { category, description } = req.body;
+    check(["Bug", "Feature request"].includes(category));
+    await query(
+      "INSERT INTO tickets(clinic,patient,category,description) VALUES($1,$2,$3,$4)",
+      req.user.clinic,
+      req.user.patient,
+      category,
+      str(description, 2000),
+    );
+    res.json({});
+  });
+  app.post(
+    "/api/account",
+    rateLimit({ windowMs: 600000, limit: 20 }),
+    async (req, res) => {
+      const { clinic, patient } = req.user,
+        b = req.body;
+      const current = patient
+        ? await one(
+            "SELECT secret FROM patients WHERE clinic=$1 AND code=$2",
+            clinic,
+            patient,
+          )
+        : await one("SELECT secret FROM clinics WHERE id=$1", clinic);
+      check(
+        current.secret ===
+          (await password(b.current, current.secret.split(":")[0])),
+        "Incorrect current password",
+        403,
+      );
+      const remove = b.confirm === "DELETE";
+      const email = remove
+        ? "deleted-" + random()
+        : str(b.email, 200).toLowerCase();
+      check(
+        remove || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email),
+        "Invalid email",
+      );
+      const secret = remove
+        ? await password(random())
+        : b.newPassword
+          ? await password(b.newPassword)
+          : current.secret;
+      if (patient)
+        await query(
+          "UPDATE patients SET email=$1,secret=$2,name=CASE WHEN $3 THEN name ELSE $4 END WHERE clinic=$5 AND code=$6",
+          email,
+          secret,
+          remove,
+          remove ? "" : str(b.name),
+          clinic,
+          patient,
+        );
+      else
+        await query(
+          "UPDATE clinics SET email=$1,secret=$2,slug=CASE WHEN $3 THEN NULL ELSE slug END WHERE id=$4",
+          email,
+          secret,
+          remove,
+          clinic,
+        );
+      await query(
+        "DELETE FROM sessions WHERE clinic=$1 AND (($2::text IS NULL AND $3) OR patient IS NOT DISTINCT FROM $2)",
+        clinic,
+        patient,
+        remove,
+      );
+      res.clearCookie("session").json({});
+    },
+  );
   app.post("/api/invite", admin, async (req, res) => {
-    const code = "PT-" + crypto.randomBytes(8).toString("hex").toUpperCase();
+    const prefix = (req.user.profile.name || req.user.slug || "CLI")
+      .replace(/[^a-z]/gi, "")
+      .toUpperCase()
+      .padEnd(3, "X")
+      .slice(0, 3);
+    let code;
+    do {
+      code = prefix + "-" + crypto.randomBytes(3).toString("hex").toUpperCase();
+    } while (
+      await one(
+        "SELECT code FROM patients WHERE clinic=$1 AND code=$2",
+        req.user.clinic,
+        code,
+      )
+    );
+
     await query(
       "INSERT INTO patients(clinic,code,name) VALUES($1,$2,$3)",
       req.user.clinic,
@@ -225,7 +546,19 @@ function create(db) {
   app.post("/api/appointment", async (req, res) => {
     const { clinic, patient } = req.user,
       slot = str(req.body.slot);
+
     check(patient, "Patient access required", 403);
+    const doctor = String(req.body.doctor || "0");
+    const provider =
+      doctor === "0"
+        ? { name: req.user.profile.provider }
+        : await one(
+            "SELECT name FROM doctors WHERE id=$1 AND clinic=$2 AND available",
+            doctor,
+            clinic,
+          );
+    check(provider, "Doctor unavailable");
+
     check(
       /^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(slot) &&
         Number.isFinite(Date.parse(slot)),
@@ -233,15 +566,18 @@ function create(db) {
     );
     check(
       !(await one(
-        "SELECT id FROM entries WHERE clinic=$1 AND kind='appointment' AND body->>'slot'=$2 AND body->>'status'='Approved'",
+        "SELECT id FROM entries WHERE clinic=$1 AND kind='appointment' AND body->>'slot'=$2 AND coalesce(body->>'doctor','0')=$3 AND body->>'status'='Approved'",
         clinic,
         slot,
+        doctor,
       )),
       "Slot already booked",
       409,
     );
     const result = await add(clinic, patient, "appointment", {
       slot,
+      doctor,
+      doctorName: provider.name,
       reason: str(req.body.reason, 500),
       status: "Pending",
     });
@@ -258,7 +594,7 @@ function create(db) {
     check(["Approved", "Rejected", "Paid"].includes(status));
     const paid = status === "Paid";
     const item = await one(
-      "UPDATE entries SET body=jsonb_set(body,'{status}',to_jsonb($1::text)) WHERE id=$2 AND clinic=$3 AND kind=$4 AND body->>'status'=$5 RETURNING patient,body",
+      "UPDATE entries SET body=jsonb_set(body,'{status}',to_jsonb($1::text)) || CASE WHEN $1='Paid' THEN jsonb_build_object('paidAt',now()) ELSE '{}'::jsonb END WHERE id=$2 AND clinic=$3 AND kind=$4 AND body->>'status'=$5 RETURNING patient,body",
       status,
       id,
       clinic,
@@ -279,8 +615,18 @@ function create(db) {
     const { clinic, profile } = req.user,
       b = req.body,
       kind = b.kind;
+
+    const old = b.id
+      ? await one(
+          "SELECT * FROM entries WHERE id=$1 AND clinic=$2 AND kind=$3",
+          b.id,
+          clinic,
+          kind,
+        )
+      : null;
+    if (b.id) check(old, "Item unavailable", 404);
     let data,
-      patient = b.patient;
+      patient = old ? old.patient : b.patient;
     if (kind === "article") {
       patient = null;
       data = { title: str(b.title), content: str(b.content, 5000) };
@@ -294,7 +640,20 @@ function create(db) {
         "Choose a patient",
       );
       if (kind === "record") {
-        const attachment = b.attachment || "";
+        const prescriber =
+          b.doctor && b.doctor !== "0" && b.doctor !== "keep"
+            ? await one(
+                "SELECT name,specialty FROM doctors WHERE clinic=$1 AND id=$2",
+                clinic,
+                b.doctor,
+              )
+            : {
+                name: profile.provider,
+                specialty: profile.specialty,
+                license: profile.license,
+              };
+        check(prescriber, "Unknown doctor");
+        const attachment = b.attachment || old?.body.attachment || "";
         check(
           !attachment ||
             (/^data:(image\/(png|jpeg)|application\/pdf);base64,[\w+/=]+$/.test(
@@ -304,6 +663,7 @@ function create(db) {
           "Invalid attachment",
         );
         data = {
+          prescriber: b.doctor === "keep" ? old?.body.prescriber : prescriber,
           age: str(b.age || "", 24, true),
           review: str(b.review || "", 50, true),
           diagnosis: str(b.diagnosis, 500),
@@ -347,10 +707,32 @@ function create(db) {
           discount: b.discount,
           tax,
           total: subtotal - b.discount + tax,
-          currency: profile.currency,
+          taxRate: b.tax,
+          currency: old?.body.currency || profile.currency,
           status: "Due",
         };
       }
+    }
+
+    if (old) {
+      if (kind === "invoice") {
+        check(["Paid", "Due"].includes(b.status));
+        data.status = b.status;
+        if (data.status === "Paid")
+          data.paidAt =
+            old.body.status === "Paid"
+              ? old.body.paidAt
+              : new Date().toISOString();
+      }
+      const changed = await one(
+        "UPDATE entries SET body=$1 WHERE clinic=$2 AND id=$3 AND body=$4::jsonb RETURNING id",
+        JSON.stringify(data),
+        clinic,
+        b.id,
+        JSON.stringify(old.body),
+      );
+      check(changed, "Entry changed. Refresh and retry.", 409);
+      return res.json(changed);
     }
     const result = await add(clinic, patient, kind, data);
     if (patient)
@@ -372,7 +754,19 @@ function create(db) {
       patient,
     );
     check(row, "Document unavailable", 404);
-    require("./pdf")(res, row, profile);
+    const p = row.body.prescriber;
+    require("./pdf")(
+      res,
+      row,
+      p
+        ? {
+            ...profile,
+            provider: p.name,
+            specialty: p.specialty,
+            license: p.license,
+          }
+        : profile,
+    );
   });
   const dir = path.resolve(__dirname, "../../frontend");
   for (const family of ["manrope", "newsreader"])

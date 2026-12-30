@@ -114,4 +114,49 @@ test("separate clinics, private patient records and invoices", async (t) => {
     await b("pdf/" + x.id, undefined, 404);
     await q("pdf/" + x.id, undefined, 404);
   }
+
+  assert.match(code, /^OAK-[A-F0-9]{6}$/);
+  const doc = {
+    name: "Demo Doctor",
+    specialty: "General",
+    bio: "Mondays",
+    available: true,
+  };
+  await a("doctor", doc);
+  const doctor = (await p("home")).doctors[0].id;
+  assert.equal((await b("home")).doctors.length, 0);
+  const booking = { slot: "2099-01-01T12:30", reason: "Visit", doctor };
+  const visit = await p("appointment", booking);
+  await a("status", { id: visit.id, status: "Approved" });
+  await a("doctor", { ...doc, id: doctor, available: false });
+  assert.equal((await p("home")).doctors.length, 0);
+  await p("appointment", booking, 400);
+  await p("report", { category: "Bug", description: "Test" });
+  assert.equal((await q("home")).tickets.length, 0);
+  const desk = client();
+  await desk("support", {}, 403);
+  process.env.SUPPORT_EMAIL = "sandbox@example.org";
+  process.env.SUPPORT_PASSWORD = password;
+  const [issue] = await desk("support", {
+    email: process.env.SUPPORT_EMAIL,
+    key: password,
+  });
+  await desk("support", { id: issue.id, status: "Resolved", reply: "Done" });
+  assert.equal((await p("home")).tickets[0].reply, "Done");
+  await p("account", {
+    current: password,
+    email: "changed@example.org",
+    name: "New name",
+  });
+  await p("auth", {
+    email: "changed@example.org",
+    slug: "oak",
+    code,
+    password,
+  });
+  await p("account", { current: password, confirm: "DELETE" });
+  await p("home", undefined, 401);
+  await a("account", { current: password, confirm: "DELETE" });
+  await q("home", undefined, 401);
+  await b("home");
 });

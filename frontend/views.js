@@ -1,3 +1,4 @@
+import { revenue } from "./finance.js";
 export const esc = (v) =>
   String(v ?? "").replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
 const hints = {
@@ -39,7 +40,7 @@ export function welcome(c, register) {
 <small>${c ? "PATIENT ACCESS" : "CLINIC ADMIN"}</small><h2>${register ? "Create your account" : "Welcome back"}</h2>
 <p>${c ? "Use the registration number issued by your clinic." : register ? "Set up your own clinic after registration." : "Sign in to manage your clinic."}</p>
 ${field("Email address", "email", "email", "", 'autocomplete="username"')}
-${c ? field("Patient registration number", "code", "text", "", 'placeholder="PT-0123456789ABCDEF"') : ""}
+${c ? field("Patient registration number", "code", "text", "", 'placeholder="WIL-8A42F1"') : ""}
 ${field("Password", "password", "password", "", 'minlength="10" maxlength="128" placeholder="At least 10 characters" autocomplete="' + (register ? "new" : "current") + '"')}
 <button>${register ? "Create account" : "Sign in"} &nbsp; →</button>
 <p class="hint">${c ? '<a href="/">Clinic administrator? Sign in here</a>' : "Patient? Open the personal clinic link provided by your clinic."}</p></form></div></section>`;
@@ -77,12 +78,21 @@ export function editor(kind, d, selected) {
             .toISOString()
             .slice(0, 16) +
           '"',
-      ) + area("Reason for visit", "reason", 500),
+      ) +
+        `<label>Available doctor<select name="doctor"><option value="0">${esc(d.profile.provider)}</option>${d.doctors
+          .filter((x) => x.available)
+          .map(
+            (x) =>
+              `<option value="${x.id}">${esc(x.name)} · ${esc(x.specialty)}</option>`,
+          )
+          .join("")}</select></label>` +
+        area("Reason for visit", "reason", 500),
       "Request appointment",
     ],
     record: [
       "Visit & prescription",
       patient +
+        `<label>Prescribing doctor<select name="doctor"><option value="0">${esc(d.profile.provider)}</option>${d.doctors.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join("")}</select></label>` +
         field(
           "Age at visit (optional)",
           "age",
@@ -145,8 +155,13 @@ const labels = {
   calendar: "Calendar",
   record: "Records & Rx",
   invoice: "Billing",
+  revenue: "Revenue",
+  activity: "Access log",
   article: "Articles",
   notice: "Notifications",
+  doctors: "Doctors",
+  reports: "Report & track",
+  account: "My account",
   settings: "Settings",
 };
 export function dashboard(d, page, month, filter) {
@@ -192,7 +207,7 @@ export function dashboard(d, page, month, filter) {
       btn("Download " + (kind === "invoice" ? "bill" : "Rx"), "pdf:" + id) +
       btn("Print", "print:" + id);
     if (kind === "appointment")
-      content = `<h3>${esc(b.slot.replace("T", " · "))} ${status}</h3><p>${esc(b.reason)}</p>${admin && b.status === "Pending" ? controls("Approved", "Rejected") : ""}`;
+      content = `<h3>${esc(b.slot.replace("T", " · "))} ${status}</h3><p>${esc(b.doctorName || c.provider)} · ${esc(b.reason)}</p>${admin && b.status === "Pending" ? controls("Approved", "Rejected") : ""}`;
     if (kind === "article")
       content = "<h3>" + esc(b.title) + "</h3><p>" + esc(b.content) + "</p>";
     if (kind === "notice") content = (b.read ? "" : "● ") + esc(b.message);
@@ -200,26 +215,98 @@ export function dashboard(d, page, month, filter) {
       content = `<h3>${esc(b.diagnosis)}</h3><p>${esc(b.treatment)}</p><p><b>Rx</b> · ${esc(b.prescription)}</p>${b.review ? "<p>Next review · " + esc(b.review) + "</p>" : ""}<p>${esc(b.notes)}</p>${docs}${b.attachment ? btn("Attachment", "file:" + id) : ""}`;
     if (kind === "invoice")
       content = `<h3>Invoice #${id} · ${b.currency} ${(b.total / 100).toFixed(2)} ${status}</h3><p>${b.lines.map((l) => esc(l.label) + " × " + l.qty).join(" · ")}</p>${docs}${admin && b.status === "Due" ? controls("Paid") : ""}`;
-    return `<article class="${kind}"><small>${patient ? name(patient) + " · " : ""}${new Date(created).toLocaleDateString()}</small>${content}</article>`;
+    return `<article class="${kind}"><small>${patient ? name(patient) + " · " : ""}${new Date(created).toLocaleDateString()}</small>${content}${admin ? btn("Edit", "edititem:" + id) : ""}</article>`;
   };
   const list = (rows) =>
     rows.map(card).join("") ||
     "<article>No entries yet. New activity will appear here.</article>";
   const nav = Object.keys(labels).filter(
-    (k) => admin || !["people", "settings"].includes(k),
+    (k) =>
+      (k !== "activity" || d.platform) &&
+      (!d.platform || k !== "account") &&
+      (admin || !["people", "settings", "revenue"].includes(k)),
   );
   let body = "";
-  if (page === "overview") {
+
+  if (page === "revenue" && admin) body = revenue(d);
+  else if (page === "activity" && d.platform)
+    body =
+      "<p>Latest 50 requests, including attempted changes.</p>" +
+      d.activity
+        .map(
+          (x) =>
+            "<article>" +
+            esc(new Date(x.created).toLocaleString()) +
+            " · " +
+            esc(x.actor) +
+            " · " +
+            esc(x.action) +
+            " " +
+            esc(x.target) +
+            "</article>",
+        )
+        .join("");
+  else if (page === "doctors") {
+    body =
+      (admin ? btn("+ Add doctor", "doctor", "primary") : "") +
+      "<article><small>PRIMARY PROVIDER</small><h3>" +
+      esc(c.provider) +
+      "</h3>" +
+      esc(c.specialty) +
+      "</article>" +
+      d.doctors
+        .map(
+          (x) =>
+            "<article><small>" +
+            (x.available ? "AVAILABLE" : "UNAVAILABLE") +
+            "</small><h3>" +
+            esc(x.name) +
+            "</h3>" +
+            esc(x.specialty) +
+            "<p>" +
+            esc(x.bio) +
+            "</p>" +
+            (admin ? btn("Edit profile", "doctor:" + x.id) : "") +
+            "</article>",
+        )
+        .join("");
+  } else if (page === "reports") {
+    body =
+      '<form id="report"><h3>Contact platform support</h3><p>Do not include patient details or passwords.</p><label>Request type<select name="category"><option>Bug</option><option>Feature request</option></select></label>' +
+      area("What happened or what would help?", "description", 2000) +
+      "<button>Submit report</button></form>" +
+      d.tickets.map((x) => ticket(x)).join("");
+  } else if (page === "account") {
+    body =
+      '<form id="account"><h3>Update account</h3>' +
+      (admin ? "" : field("Patient name", "name", "text", d.people[0].name)) +
+      field("Email", "email", "email", d.email) +
+      field(
+        "New password (optional)",
+        "newPassword",
+        "password",
+        "",
+        "optional minlength=10",
+      ) +
+      field("Current password", "current", "password") +
+      "<button>Save and sign out</button></form><article><h3>Delete account</h3><p>Sign-in access will be permanently removed. Clinical history is retained. " +
+      (admin
+        ? "The clinic portal closes and all patients lose access."
+        : "Contact your clinic for future access.") +
+      "</p>" +
+      btn("Delete my account", "erase") +
+      "</article>";
+  } else if (page === "overview") {
     body = `<div class="banner"><small>${admin ? "CLINIC WORKSPACE" : "PATIENT PORTAL"}</small><h2>Hello, ${admin ? esc(c.provider) : name(d.patient)}</h2>${admin ? btn("Copy patient portal link", "copy") + action("people") : action("appointment")}</div>
  <div class="stats">${(admin ? ["people", "appointment", "record", "invoice"] : ["appointment", "record", "invoice"]).map((k) => btn(labels[k] + "<strong>" + (k === "people" ? d.people.length : items(k).length) + "</strong>", "go:" + k, "stat")).join("")}</div>
- <h3>Recent appointment requests</h3>${list(items("appointment").slice(0, 4))}`;
+ ${admin ? revenue(d, true) : ""}<h3>Recent appointment requests</h3>${list(items("appointment").slice(0, 4))}`;
   } else if (page === "people") {
     body =
       '<input id="search" placeholder="Search patients by name, email or number">' +
       d.people
         .map(
           (p) =>
-            `<article><h3>${esc(p.name)}</h3><p>${esc(p.email || "Awaiting signup")} · ${p.code}</p>${btn("Copy invite", "copy:" + p.code)}${btn("History", "history:" + p.code)}${btn("+ Record", "new:record:" + p.code)}${btn("+ Bill", "new:invoice:" + p.code)}</article>`,
+            `<article><h3>${esc(p.name)}</h3><p>${esc(p.email || "Awaiting signup")} · ${p.code}</p>${btn("Copy invite", "copy:" + p.code)}${btn("Edit patient", "person:" + p.code)}${btn("History", "history:" + p.code)}${btn("+ Record", "new:record:" + p.code)}${btn("+ Bill", "new:invoice:" + p.code)}</article>`,
         )
         .join("") +
       (d.people.length
@@ -272,5 +359,62 @@ export function dashboard(d, page, month, filter) {
       "</h2>" +
       list(d.items.filter((x) => x.patient === filter));
   return `<div class="workspace"><aside>${brand(c)}<nav>${nav.map((k) => btn(labels[k] + (k === "notice" && unread ? " (" + unread + ")" : ""), "go:" + k, k === page ? "active" : "quiet")).join("")}</nav><footer>rxclic</footer></aside>
- <section class="panel"><header><h2>${labels[page]}</h2><div>${action(page)}${btn("◐ Theme", "theme")}${btn("Sign out", "logout")}</div></header>${body}</section></div>`;
+ <section class="panel">${d.platform ? "<small>PLATFORM ADMIN · " + esc(c.name) + "</small>" + btn("Edit owner email", "owner") : ""}<header><h2>${labels[page]}</h2><div>${action(page)}${btn("◐ Theme", "theme")}${d.platform ? btn("All clinics", "directory") + btn("Sign out", "exitdesk") : btn("Sign out", "logout")}</div></header>${body}</section></div>`;
+}
+
+export function ticket(x, manage = false) {
+  return (
+    "<article><small>#" +
+    x.id +
+    " · " +
+    esc(x.category) +
+    " · " +
+    new Date(x.created).toLocaleDateString() +
+    " · " +
+    esc(x.status) +
+    "</small><h3>" +
+    esc(x.description) +
+    "</h3>" +
+    (manage
+      ? "<p>" +
+        esc(x.slug) +
+        " / " +
+        (x.owner ? "Clinic" : "Patient") +
+        '</p><form id="support-' +
+        x.id +
+        '"><input type="hidden" name="id" value="' +
+        x.id +
+        '"><select name="status">' +
+        ["Open", "In progress", "Resolved"]
+          .map(
+            (s) =>
+              "<option " +
+              (s === x.status ? "selected" : "") +
+              ">" +
+              s +
+              "</option>",
+          )
+          .join("") +
+        '</select><label>Response to reporter<textarea maxlength="2000" name="reply">' +
+        esc(x.reply) +
+        "</textarea></label><button>Save update</button></form>"
+      : x.reply
+        ? "<p>Support: " + esc(x.reply) + "</p>"
+        : "") +
+    "</article>"
+  );
+}
+export function doctor(x = {}) {
+  return (
+    '<form id="doctor"><h2>Doctor profile</h2><input type="hidden" name="id" value="' +
+    (x.id || "") +
+    '">' +
+    field("Doctor name", "name", "text", x.name) +
+    field("Specialty", "specialty", "text", x.specialty) +
+    '<label>Profile & hours<textarea name="bio" maxlength="600">' +
+    esc(x.bio) +
+    '</textarea></label><label><input type="checkbox" name="available" ' +
+    (x.available !== false ? "checked" : "") +
+    "> Available for bookings</label><button>Save doctor</button></form>"
+  );
 }

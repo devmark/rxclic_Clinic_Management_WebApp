@@ -594,3 +594,54 @@ aside footer {
     margin-bottom: 0;
   }
 }
+
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+  gap: 10px;
+  margin-bottom: 24px;
+}
+.metrics div {
+  background: var(--bg);
+  padding: 16px;
+  border-radius: 14px;
+}
+.metrics div:first-child {
+  background: var(--wash);
+}
+.metrics strong {
+  display: block;
+  font-size: clamp(16px, 1.5vw, 24px);
+  letter-spacing: -0.035em;
+  margin-top: 9px;
+}
+.income {
+  font-variant-numeric: tabular-nums;
+}
+.income select {
+  width: auto;
+}
+.bar {
+  display: grid;
+  grid-template-columns: 58px 1fr minmax(110px, 25%);
+  gap: 10px;
+  align-items: center;
+  margin: 14px 0;
+  font-size: 13px;
+}
+.bar b {
+  text-align: right;
+}
+.bar svg {
+  min-width: 0;
+}
+@media (max-width: 500px) {
+  .bar {
+    grid-template-columns: 50px 1fr 100px;
+    gap: 4px;
+    font-size: 11px;
+  }
+  .income {
+    padding: 14px;
+  }
+}

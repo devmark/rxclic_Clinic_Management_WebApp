@@ -17,5 +17,13 @@ CREATE TABLE IF NOT EXISTS entries(
  created timestamptz DEFAULT now(), FOREIGN KEY(clinic,patient) REFERENCES patients
 );
 CREATE INDEX IF NOT EXISTS entries_scope ON entries(clinic,patient,kind);
-CREATE UNIQUE INDEX IF NOT EXISTS approved_slot ON entries(clinic,(body->>'slot'))
+
+CREATE UNIQUE INDEX IF NOT EXISTS doctor_slot ON entries(clinic,(coalesce(body->>'doctor','0')),(body->>'slot'))
  WHERE kind='appointment' AND body->>'status'='Approved';
+DROP INDEX IF EXISTS approved_slot;
+CREATE TABLE IF NOT EXISTS doctors(id serial primary key,clinic int references clinics,name text not null,specialty text,bio text,available boolean);
+CREATE TABLE IF NOT EXISTS tickets(id serial primary key,clinic int references clinics,patient text,category text,description text,status text default 'Open',reply text default '',created timestamptz default now(), foreign key(clinic,patient) references patients);
+
+CREATE TABLE IF NOT EXISTS admin_activity(
+ id serial primary key, clinic integer references clinics, actor text, action text, target text, created timestamptz default now()
+);

@@ -1,3 +1,112 @@
+import { revenue } from "./finance.js";
+let scope = "";
+async function desk(rows) {
+  d = null;
+  scope = "directory";
+  page = "overview";
+  filter = "";
+  const clinics = await api("directory");
+  root.innerHTML =
+    '<section class="panel"><header><h2>Platform administration</h2>' +
+    btn("Sign out", "exitdesk") +
+    "</header><h3>Clinics · " +
+    clinics.length +
+    '</h3><input id="search" placeholder="Search clinics and reports">' +
+    clinics
+      .map(
+        (x) =>
+          "<article><h3>" +
+          esc(x.name) +
+          "</h3><p>/" +
+          esc(x.slug) +
+          " · " +
+          esc(x.email) +
+          " · " +
+          x.patients +
+          " patients</p>" +
+          btn("Manage clinic", "manage:" + x.id, "primary") +
+          "</article>",
+      )
+      .join("") +
+    "<h3>Support desk</h3>" +
+    (rows.map((x) => ticket(x, true)).join("") || "No reports yet.") +
+    "</section>";
+}
+document.addEventListener("change", (e) => {
+  if (["period", "currency"].includes(e.target.id))
+    document.querySelector(".income").outerHTML = revenue(
+      d,
+      false,
+      document.querySelector("#currency").value,
+      +document.querySelector("#period").value,
+    );
+});
+function editItem(id) {
+  const item = d.items.find((x) => x.id == id);
+  const { kind, body: b, patient } = item;
+  if (kind === "notice")
+    return modal(
+      '<form id="edit"><input type="hidden" name="kind" value="notice"><input type="hidden" name="id" value="' +
+        id +
+        '">' +
+        field("Message", "message", "text", b.message) +
+        "<button>Save message</button></form>",
+    );
+  modal(editor(kind, d, patient));
+  const f = dialog.querySelector("form");
+  f.dataset.edit = id;
+  f.querySelector("h2").textContent = "Edit " + kind + " #" + id;
+  const submit = f.querySelector("button:not([type])");
+  submit.textContent = "Save changes";
+  if (f.elements.patient) f.elements.patient.disabled = true;
+  if (kind === "appointment" || kind === "invoice") {
+    const options =
+      kind === "invoice"
+        ? ["Due", "Paid"]
+        : ["Pending", "Approved", "Rejected"];
+    submit.insertAdjacentHTML(
+      "beforebegin",
+      '<label>Status<select name="status">' +
+        options.map((o) => "<option>" + o + "</option>").join("") +
+        "</select></label>",
+    );
+    if (kind === "appointment") {
+      f.elements.slot.removeAttribute("min");
+      if (
+        ![...f.elements.doctor.options].some((o) => o.value === b.doctor) &&
+        b.doctor
+      )
+        f.elements.doctor.add(new Option(b.doctorName, b.doctor));
+    }
+  }
+  if (kind === "record")
+    f.elements.doctor.add(
+      new Option("Keep original provider", "keep", true, true),
+    );
+  for (const [key, val] of Object.entries(b)) {
+    const el = f.elements.namedItem(key);
+    if (el && typeof val === "string" && key !== "attachment") el.value = val;
+  }
+  if (kind === "invoice") {
+    f.querySelector("h2").textContent += " · " + b.currency;
+    f.querySelector("#lines").innerHTML = b.lines.map(() => line()).join("");
+    [...f.querySelectorAll(".line")].forEach((el, i) => {
+      const l = b.lines[i];
+      const fields = el.querySelectorAll("input");
+      fields[0].value = l.label;
+      fields[1].value = l.qty;
+      fields[2].value = (l.price / 100).toFixed(2);
+    });
+    f.elements.discount.value = b.discount / 100;
+    f.elements.tax.value =
+      (b.taxRate ??
+        Math.round((10000 * b.tax) / Math.max(1, b.subtotal - b.discount))) /
+      100;
+    total();
+  }
+}
+
+import { ticket, doctor, field } from "./views.js";
 import {
   esc,
   btn,
@@ -32,7 +141,11 @@ function modal(html) {
 async function api(route, data) {
   const res = await fetch("/api/" + route, {
     method: data ? "POST" : "GET",
-    headers: { "Content-Type": "application/json", "X-Workspace": slug },
+    headers: {
+      "Content-Type": "application/json",
+      "X-Workspace": slug,
+      ...(scope ? { "X-Manage-Clinic": scope } : {}),
+    },
     body: JSON.stringify(data),
   });
   if (res.ok && route.startsWith("pdf/")) return res.blob();
@@ -64,6 +177,14 @@ async function refresh() {
   render();
 }
 async function start() {
+  if (location.search === "?support") {
+    root.innerHTML =
+      '<section class="setup"><h2>rxclic support</h2><form id="support-login">' +
+      field("Platform administrator", "email", "email") +
+      field("Password", "key", "password") +
+      "<button>Sign in</button></form></section>";
+    return;
+  }
   if (slug) c = await api("clinic/" + encodeURIComponent(slug));
   await refresh();
 }
@@ -114,11 +235,26 @@ document.addEventListener("submit", async (e) => {
   e.preventDefault();
   const f = e.target,
     b = Object.fromEntries(new FormData(f)),
-    kind = f.id;
+    kind = f.getAttribute("id");
   const button = f.querySelector("button:not([type])");
   button.disabled = true;
   try {
-    if (kind === "auth") await api("auth", { ...b, register, slug });
+    if (kind.startsWith("support-")) {
+      const rows = await api("support", b);
+      await desk(rows);
+      return;
+    }
+
+    if (f.dataset.edit) b.id = f.dataset.edit;
+    if (kind === "account") {
+      await api(kind, b);
+      location.assign("/" + slug);
+      return;
+    }
+    if (kind === "edit" || (kind === "appointment" && b.id))
+      await api("edit", kind === "edit" ? b : { ...b, kind });
+    else if (["doctor", "report"].includes(kind)) await api(kind, b);
+    else if (kind === "auth") await api("auth", { ...b, register, slug });
     else if (kind === "settings") {
       b.logo = b.logo.size
         ? await read(b.logo, 500000)
@@ -182,6 +318,51 @@ document.addEventListener("click", async (e) => {
   if (!el) return;
   const [a, id, value] = el.dataset.action.split(":");
   try {
+    if (a === "manage") {
+      scope = id;
+      page = "overview";
+      filter = "";
+      return await refresh();
+    }
+    if (a === "directory") return await desk(await api("support", {}));
+    if (a === "edititem") return editItem(id);
+    if (a === "person" || a === "owner") {
+      const p = a === "person" ? d.people.find((x) => x.code === id) : d;
+      return modal(
+        '<form id="edit"><input type="hidden" name="kind" value="' +
+          a +
+          '">' +
+          (a === "person"
+            ? '<input type="hidden" name="code" value="' +
+              esc(id) +
+              '">' +
+              field("Patient name", "name", "text", p.name)
+            : "") +
+          (p.email && !p.email.startsWith("deleted-")
+            ? field("Account email", "email", "email", p.email)
+            : "") +
+          "<button>Save changes</button></form>",
+      );
+    }
+    if (a === "exitdesk") {
+      await api("support", { logout: true });
+      location.reload();
+      return;
+    }
+    if (a === "doctor") return modal(doctor(d.doctors.find((x) => x.id == id)));
+    if (a === "erase")
+      return modal(
+        '<form id="account"><h2>Delete account permanently?</h2>' +
+          field("Current password", "current", "password") +
+          field(
+            "Type DELETE to confirm",
+            "confirm",
+            "text",
+            "",
+            'pattern="DELETE"',
+          ) +
+          "<button>Confirm deletion</button></form>",
+      );
     if (a === "close") return dialog.close();
     if (a === "signin" || a === "register") register = a === "register";
     if (a === "logout") {
@@ -246,6 +427,8 @@ document.addEventListener("click", async (e) => {
               (x) =>
                 "<p>" +
                 esc(x.body.slot.slice(11)) +
+                " · " +
+                esc(x.body.doctorName || d.profile.provider) +
                 " · " +
                 esc(d.people.find((p) => p.code === x.patient)?.name) +
                 " · " +
