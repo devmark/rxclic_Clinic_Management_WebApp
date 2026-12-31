@@ -76,6 +76,8 @@ pipeline {
     }
     post {
         always {
+            // Keep shared base layers, but release this build's local image.
+            sh 'if [ -n "$IMAGE_URI" ]; then podman image rm --ignore "$IMAGE_URI"; fi'
             cleanWs()
         }
     }
