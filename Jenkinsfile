@@ -1,133 +1,81 @@
 pipeline {
-
-    agent {
-        label 'rxclic-agent'
+    agent { label 'rxclic-agent' }
+    triggers {
+        githubPush()
+        pollSCM('H/5 * * * *')
     }
-
+    options {
+        disableConcurrentBuilds()
+        skipDefaultCheckout(true)
+        timeout(time: 35, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+    }
     environment {
         AWS_REGION = 'us-east-1'
         ECR_REGISTRY = '974151821687.dkr.ecr.us-east-1.amazonaws.com'
         ECR_REPOSITORY = 'rxclic'
+        SONAR_HOST_URL = 'http://127.0.0.1:9000'
     }
-
-    options {
-        disableConcurrentBuilds()
-        skipDefaultCheckout(true)
-    }
-
     stages {
-
         stage('Checkout') {
             steps {
                 checkout scm
-
                 script {
-                    env.IMAGE_TAG = sh(
-                        script: 'git rev-parse --short=12 HEAD',
-                        returnStdout: true
-                    ).trim()
-
-                    env.IMAGE_URI =
-                        "${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
+                    env.IMAGE_TAG = sh(script: 'git rev-parse --short=12 HEAD', returnStdout: true).trim()
+                    env.IMAGE_URI = "${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
                 }
             }
         }
-
-        stage('Install Dependencies') {
+        stage('Validate and test') {
             steps {
+                sh 'find frontend backend/src -name "*.js" -print0 | xargs -0 -n1 node --check'
                 dir('backend') {
-                    sh 'npm ci'
+                    sh 'npm ci && npm run coverage'
                 }
             }
         }
-
-        stage('Code Validation') {
-            steps {
-                sh '''
-                    find frontend backend/src \
-                    -name "*.js" -print0 |
-                    xargs -0 -n1 node --check
-                '''
-            }
-        }
-
-        stage('Unit Tests and Coverage') {
-            steps {
-                dir('backend') {
-                    sh 'npm run coverage'
-                }
-            }
-        }
-
-        stage('SonarQube Analysis') {
+        stage('SonarQube and quality gate') {
             steps {
                 script {
-                    def scannerHome = tool 'SonarScanner'
-
-                    withSonarQubeEnv('SonarQube') {
-                        sh """
-                            ${scannerHome}/bin/sonar-scanner
-                        """
+                    def scanner = tool 'SonarScanner'
+                    withEnv(["SCANNER_HOME=${scanner}"]) {
+                        withCredentials([string(credentialsId: 'sonar-token', variable: 'SONAR_TOKEN')]) {
+                            sh '"$SCANNER_HOME/bin/sonar-scanner" -Dsonar.qualitygate.wait=true -Dsonar.qualitygate.timeout=600'
+                        }
                     }
                 }
             }
         }
-
-        stage('Quality Gate') {
-            steps {
-                timeout(time: 10, unit: 'MINUTES') {
-                    waitForQualityGate abortPipeline: true
-                }
-            }
-        }
-
-        stage('Docker Build') {
-            steps {
-                sh '''
-                    docker build -t "$IMAGE_URI" .
-                '''
-            }
-        }
-
-        stage('Trivy Security Scan') {
-            steps {
-                sh '''
-                    trivy image \
-                      --severity HIGH,CRITICAL \
-                      --exit-code 1 \
-                      "$IMAGE_URI"
-                '''
-            }
-        }
-
-        stage('Push to Amazon ECR') {
+        stage('Build and scan') {
             steps {
                 sh '''
                     set -eu
-
-                    aws ecr get-login-password \
-                      --region "$AWS_REGION" |
-                    docker login \
-                      --username AWS \
-                      --password-stdin "$ECR_REGISTRY"
-
-                    docker push "$IMAGE_URI"
+                    podman build --format docker -t "$IMAGE_URI" .
+                    podman save -o release.tar "$IMAGE_URI"
+                    trivy image --input release.tar --severity HIGH,CRITICAL --exit-code 1 --no-progress
+                '''
+            }
+        }
+        stage('Publish immutable image') {
+            steps {
+                sh '''#!/bin/bash
+                    set -euo pipefail
+                    if aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageTag="$IMAGE_TAG" >/dev/null 2>lookup.err; then
+                        echo "Already published $IMAGE_URI"
+                        exit 0
+                    fi
+                    grep -q ImageNotFoundException lookup.err || { cat lookup.err; exit 1; }
+                    auth=$(mktemp -d)
+                    trap 'rm -f "$auth/config.json"; rmdir "$auth"' EXIT
+                    aws ecr get-login-password | podman login --authfile "$auth/config.json" --username AWS --password-stdin "$ECR_REGISTRY"
+                    podman push --authfile "$auth/config.json" "$IMAGE_URI"
+                    aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageTag="$IMAGE_TAG" --query 'imageDetails[0].imageDigest'
                 '''
             }
         }
     }
-
     post {
-        success {
-            echo "Image pushed: ${env.IMAGE_URI}"
-        }
-
-        failure {
-            echo 'CI pipeline failed'
-        }
-
         always {
-            sh 'docker logout "$ECR_REGISTRY" || true'
             cleanWs()
         }
     }
