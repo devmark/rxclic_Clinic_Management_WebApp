@@ -1,0 +1,32 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+
+metadata:
+  name: rxclic
+  namespace: argocd
+
+spec:
+  project: default
+
+  source:
+    repoURL: https://github.com/devmark/rxclic_Clinic_Management_WebApp.git
+
+    targetRevision: main
+
+    path: charts/rxclic
+
+    helm:
+      valueFiles:
+        - values.yaml
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: rxclic
+
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true
+
+    syncOptions:
+      - CreateNamespace=true

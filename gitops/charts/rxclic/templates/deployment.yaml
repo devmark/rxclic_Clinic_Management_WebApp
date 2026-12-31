@@ -1,0 +1,68 @@
+apiVersion: apps/v1
+kind: Deployment
+
+metadata:
+  name: rxclic
+
+spec:
+  replicas: {{ .Values.replicaCount }}
+
+  selector:
+    matchLabels:
+      app: rxclic
+
+  template:
+    metadata:
+      labels:
+        app: rxclic
+
+    spec:
+      containers:
+        - name: rxclic
+
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+
+          ports:
+            - containerPort: 5000
+
+          envFrom:
+            - secretRef:
+                name: rxclic-secrets
+
+          env:
+            - name: PORT
+              value: "5000"
+
+            - name: PGSSLMODE
+              value: "verify-full"
+
+            - name: NODE_EXTRA_CA_CERTS
+              value: /etc/rds/global-bundle.pem
+
+            - name: SECURE_COOKIE
+              value: "0"
+
+          volumeMounts:
+            - name: rds-ca
+              mountPath: /etc/rds
+              readOnly: true
+
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 5000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+
+          livenessProbe:
+            tcpSocket:
+              port: 5000
+            initialDelaySeconds: 30
+            periodSeconds: 20
+
+      volumes:
+        - name: rds-ca
+          configMap:
+            name: rxclic-rds-ca

@@ -1,0 +1,19 @@
+replicaCount: 1
+
+image:
+  repository: 974151821687.dkr.ecr.us-east-1.amazonaws.com/rxclic
+  tag: a11fda17eb27
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 5000
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
