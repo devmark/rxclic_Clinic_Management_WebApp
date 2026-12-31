@@ -13,7 +13,7 @@ spec:
 
     targetRevision: main
 
-    path: charts/rxclic
+    path: gitops/charts/rxclic
 
     helm:
       valueFiles:
