@@ -33,7 +33,7 @@ resource "aws_db_instance" "postgres" {
   manage_master_user_password = true
   port                        = 5432
 
-  allocated_storage = 10
+  allocated_storage = 20
   storage_type      = "gp3"
   storage_encrypted = true
 
