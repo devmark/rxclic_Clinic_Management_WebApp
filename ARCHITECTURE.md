@@ -40,7 +40,7 @@ flowchart LR
   PDF --> Web
 ```
 
-The app serves both the browser interface and API. The host publishes only the web port on loopback. PostgreSQL is reachable on the private Compose network. Node keeps no clinic files on disk. Logos and attachments are stored in the database.
+The app serves both the browser interface and API. The host publishes only the web port. Local development binds to 127.0.0.1:8080 and the EC2 HTTP test configuration binds to 0.0.0.0:80. PostgreSQL is reachable on the private Compose network. Node keeps no clinic files on disk. Logos and attachments are stored in the database.
 
 ## How separation works
 

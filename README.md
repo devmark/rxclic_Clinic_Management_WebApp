@@ -12,6 +12,25 @@ A multi-clinic management portal for independent practices. Each clinic can regi
 
 The examples use fictional data. Run `node backend/test/examples.js` from the repository root to refresh both PDFs. Add a provider registration number in Settings and age and review instructions in Records & Rx when applicable.
 
+## EC2 HTTP test deployment
+
+Use a free host port 80 and restrict inbound TCP 80 to your test IP in the EC2 security group. Keep PostgreSQL private. With Docker Engine and Compose v2 installed, run from the unpacked project directory on Ubuntu.
+
+```bash
+umask 077
+if [ ! -e .env ]; then
+  cp ec2.env.example .env
+  echo "PGPASSWORD=$(openssl rand -hex 32)" >> .env
+fi
+sudo docker compose up -d --build --wait
+sudo docker compose ps
+curl -fsS http://127.0.0.1/api/health
+```
+
+Open http://EC2_PUBLIC_IP/ using the instance public IPv4 address. If .env already exists, set WEB_BIND=0.0.0.0 and WEB_PORT=80 in it before starting. Preserve existing database credentials. Support login is disabled by default. This configuration uses plain HTTP. Use synthetic data and disposable credentials only.
+
+For HTTPS with a host reverse proxy, use WEB_BIND=127.0.0.1, WEB_PORT=8080 and SECURE_COOKIE=1. Terminate TLS at the proxy and forward to 127.0.0.1:8080. Enable Docker on boot to use the container restart policies.
+
 ## Quick start with Docker
 
 Install Docker Desktop or Docker Engine with Compose. Run the following from the repository root in PowerShell. On a new checkout, create the environment file once and replace the sample password with a random one before the first start.
